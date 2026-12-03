@@ -5,6 +5,11 @@ This file serves to store the most common functions for Robotic Kinematics Dynam
 # TODO: add function help to each function
 
 import numpy as np
+from dataclasses import dataclass, field
+
+def theta_clamp(th: float | np.ndarray) -> float | np.ndarray:
+    theta = np.atan2(np.sin(th), np.cos(th))
+    return theta
 
 def rotZ(theta: float) -> np.ndarray:
     R = [[np.cos(theta), -np.sin(theta), 0],
@@ -263,3 +268,242 @@ def dhTransform(a: float, d: float, alpha: float, theta: float) -> np.ndarray:
     # Combine all terms
     H = term1 @ term2 @ term3 @ term4
     return H
+
+# TODO: Fix indices in the following functions:
+
+@dataclass
+class Link:
+    a: float
+    d: float | np.ndarray
+    alpha: float
+    theta: float | np.ndarray
+    offset: float
+    com: np.ndarray
+    mass: float
+    intertia: float
+    isRotary: int
+
+def createLink(a: float,d: float | np.ndarray,alpha: float,theta: float | np.ndarray,offset: float,centOfMass,mass: float,inertia: float) -> Link:
+    if type(d) == np.ndarray and len(np.array(d)) == 0:
+        isRotary = 0
+    elif type(theta) == np.ndarray and len(np.array(theta)) == 0:
+        isRotary = 1
+    else:
+        isRotary = -1
+    L = Link(a,d,alpha,theta,offset,centOfMass,mass,inertia,isRotary)
+    return L
+
+def dhFwdKine(linkList: list[Link], paramList: np.ndarray) -> np.ndarray:
+    N = len(linkList)
+    T = np.eye(4); d_list = np.zeros([3,N]); 
+    w_list = np.zeros([3,N+1]); z_list = np.zeros([3,N])
+    ddot_list = np.zeros([3,N])
+    w_total = [[0],[0],[0]]
+    v_total = [[0],[0],[0]]
+    for i in range(1,N):
+        myLink = linkList[i]
+        d_list[:,i]= T[1:3,4]
+        z_list[:,i] = T[1:3,3]
+        if myLink.isRotary == 1:
+            myLink.theta = paramList[i]-myLink.offset
+        elif myLink.isRotary == 0:
+            myLink.d = paramList[i]-myLink.offset
+        if i == 1:
+            q_dot = 0
+        else:
+            q_dot = paramList[i] - paramList[i-1]
+        if myLink.isRotary == 1:
+            w_total = w_total + q_dot*z_list[:,i]
+        else:
+            w_total = w_total
+        w_list[:,i] = w_total
+        myT = dhTransform(myLink.a,float(myLink.d),myLink.alpha,float(myLink.theta))
+        v_total = v_total + np.cross(w_total,(myT[1:3,1:3]*myT[1:3,4]))
+        if myLink.isRotary == 0:
+            v_total = v_total + q_dot*z_list[:,i]
+        ddot_list[:,i] = v_total
+        T = T*myT
+    return T
+
+def abbInvKine(T_des: np.ndarray, th_last: np.ndarray = np.array([])) -> list:
+    # Do inverse kinematics
+    reachable = True
+    ikinThetas = np.zeros([6,8])
+    dh_table =  [[0, 0.290, -np.pi/2, 0],
+                [0.270, 0, 0, np.pi/2],
+                [0.070, 0, -np.pi/2, 0],
+                [0, 0.302, np.pi/2, 0],
+                [0, 0, -np.pi/2, 0],
+                [0, 0.072, 0, 0]]
+    dh_table = np.array(dh_table)
+
+    # Get r from transformation matrix
+    T = T_des
+    R = T[1:3,1:3]
+    p = T[1:3,4]
+    pw = p - dh_table[6,2] * R[1:3,3]
+    r_sq = pw[1]**2 + pw[2]**2
+    r = np.sqrt(r_sq)
+    d2 = dh_table[2,2]
+    if r < abs(d2):
+        reachable = False
+    # Rewrite of my work from HW 5 to not just be a fat block
+    # Solve for theta 1
+    phi = np.atan2(d2, np.sqrt(r^2 - d2^2))
+    th11 = np.atan2(pw(2), pw(1)) - phi
+    th12 = np.atan2(pw(2), pw(1)) + phi + np.pi
+    
+    th1vals = [th11, th12]
+    th_indx = 1
+
+    for t1 in th1vals:
+        t1 = theta_clamp(t1)
+
+        # Solve for theta 3
+        planar_x = pw(1)*np.cos(t1) + pw(2)*np.sin(t1)
+        planar_z = pw(3) - dh_table[1,2]
+
+        d13_sq = planar_x**2 + planar_z**2
+        L2 = dh_table[2,1]
+        L3 = np.sqrt(dh_table[3,1]**2 + dh_table[4,2]**2)
+        beta = np.atan2(dh_table[4,2], dh_table[3,1])
+
+        cos_th3 = (d13_sq - L2^2 - L3^2)/(2*L2*L3)
+        if abs(cos_th3) > 1:
+            reachable = False
+            #cos_th3 = min(max(-1,cos_th3),1)
+
+        sin_th3_1 = np.sqrt(max(0,1-cos_th3^2)); # Trig identity
+        sin_th3_2 = -sin_th3_1
+
+        th31 = np.atan2(sin_th3_1, cos_th3) - beta
+        th32 = np.atan2(sin_th3_2, cos_th3) - beta
+
+        th3vals = [th31,th32]
+
+        for t3 in th3vals:
+            t3 = theta_clamp(t3)
+
+            # Solve for theta 2
+            gamma = np.atan2(L3*np.sin(t3 + beta), L2 + L3*np.cos(t3 + beta))
+            t2 = np.atan2(-planar_z, planar_x) - gamma
+            t2 = theta_clamp(t2)
+
+            T0_1 = dhTransform(dh_table[1,1], dh_table[1,2], dh_table[1,3], float(t1))
+            T1_2 = dhTransform(dh_table[2,1], dh_table[2,2], dh_table[2,3], float(t2))
+            T2_3 = dhTransform(dh_table[3,1], dh_table[3,2], dh_table[3,3], float(t3))
+            T0_3 = T0_1*T1_2*T2_3
+            R0_3 = T0_3[1:3,1:3]
+
+            R3_6 = R0_3.T*R
+
+            # Deal with wrist angles
+            th51 = np.atan2(np.sqrt(R3_6[1,3]**2 + R3_6[2,3]**2), R3_6[3,3])
+            th52 = np.atan2(-np.sqrt(R3_6[1,3]**2 + R3_6[2,3]**2), R3_6[3,3])
+
+            th5vals = [th51,th52]
+
+            for t5 in th5vals:
+                if abs(np.sin(t5)) < 1e-6:
+                    # Singularity
+                    t4 = 0
+                    t6 = np.atan2(-R3_6[2,1], R3_6[1,1])
+                else:
+                    if t5 < 0:
+                        t4 = np.atan2(R3_6[2,3], R3_6[1,3])
+                        t6 = np.atan2(R3_6[3,2], -R3_6[3,1])
+                    else:
+                        t4 = np.atan2(-R3_6[2,3], -R3_6[1,3])
+                        t6 = np.atan2(-R3_6[3,2], R3_6[3,1])
+                
+                t4 = theta_clamp(t4)
+                t5 = theta_clamp(t5)
+                t6 = theta_clamp(t6)
+
+                thetas = [t1,t2,t3,t4,t5,t6]
+                thetas[2] = theta_clamp(thetas[2] + dh_table[2,4])
+
+                if th_indx <= 8:
+                    ikinThetas[:,th_indx] = thetas[:]
+                    th_indx = th_indx + 1
+
+    if len(th_last) == 0:
+        th1 = ikinThetas[1,:].T; th2 = ikinThetas[2,:].T
+        th3 = ikinThetas[3,:].T; th4 = ikinThetas[4,:].T
+        th5 = ikinThetas[5,:].T; th6 = ikinThetas[6,:].T
+    else:
+        errors = np.zeros([1,8])
+        for th in range(1,8):
+            errors[th] = np.mean(abs(theta_clamp(ikinThetas[:,th])-theta_clamp(th_last)))
+        indx = np.argmin(errors)
+        # Align with last by when offset
+        for ang in range(1,6):
+            if np.mod(abs(ikinThetas[ang,indx]-th_last[ang]),np.pi) < 0.1 or abs(np.mod(abs(ikinThetas[ang,indx]-th_last[ang]),np.pi)-np.pi) < 0.1:
+                if ikinThetas[ang,indx]-th_last[ang] < 0:
+                    while abs(ikinThetas[ang,indx]-th_last[ang]) > 0.1:
+                        ikinThetas[ang,indx] = ikinThetas[ang,indx] + np.pi
+                elif ikinThetas[ang,indx]-th_last[ang] > 0:
+                    while abs(ikinThetas[ang,indx]-th_last[ang]) > 0.1:
+                        ikinThetas[ang,indx] = ikinThetas[ang,indx] - np.pi
+
+        th1 = ikinThetas[1,indx]; th2 = ikinThetas[2,indx]
+        th3 = ikinThetas[3,indx]; th4 = ikinThetas[4,indx]
+        th5 = ikinThetas[5,indx]; th6 = ikinThetas[6,indx]
+    return [th1, th2, th3, th4, th5, th6, reachable]
+
+def velocityJacobian(linkList: list[Link], paramList: np.ndarray, paramRateList: np.ndarray = np.array([])) -> np.ndarray:
+    N = len(linkList)
+    T = np.eye(4); d_list = np.zeros([3,N]); 
+    w_list = np.zeros([3,N+1]); z_list = np.zeros([3,N])
+    ddot_list = np.zeros([3,N])
+    w_total = [[0],[0],[0]]
+    v_total = [[0],[0],[0]]
+    ratePresent = False
+    for i in range(1,N):
+        myLink = linkList[i]
+        d_list[:,i]= T[1:3,4]
+        z_list[:,i] = T[1:3,3]
+        if myLink.isRotary == 1:
+            myLink.theta = paramList[i]-myLink.offset
+        elif myLink.isRotary == 0:
+            myLink.d = paramList[i]-myLink.offset
+        if len(paramRateList) == 0:
+            ratePresent = False
+            JvDot = np.ndarray([])
+            q_dot = 0
+        else:
+            q_dot = paramRateList[i]
+            ratePresent = True
+        if myLink.isRotary == 1:
+            w_total = w_total + q_dot*z_list[:,i]
+        else:
+            w_total = w_total
+        w_list[:,i] = w_total
+        myT = dhTransform(myLink.a,float(myLink.d),myLink.alpha,float(myLink.theta))
+        v_total = v_total + np.cross(w_total,(myT[1:3,1:3]*myT[1:3,4]))
+        if myLink.isRotary == 0:
+            v_total = v_total + q_dot*z_list[:,i]
+        ddot_list[:,i] = v_total
+        T = T*myT
+    Jv = np.zeros([6,N])
+    if ratePresent: JvDot = np.zeros([6,N]) 
+    else: JvDot = np.array([])
+    d_total = T[1:3,4]
+    for i in range(1,N):
+        myLink = linkList[i]
+        if ratePresent:
+            if myLink.isRotary == 1:
+                JvDot[:,i] =   [
+                    [np.cross(np.cross(w_list[:,i],z_list[:,i]),(d_total-d_list[:,i])) + np.cross(z_list[:,i],(v_total-ddot_list[:,i]))],
+                    [np.cross(w_list[:,i],z_list[:,i])]
+                    ]
+            else:
+                JvDot[:,i] = [[np.cross(w_list[:,i],z_list[:,i])],[np.zeros([3,1])]]
+        if myLink.isRotary == 1:
+            Jv[:,i] = [
+                [np.cross(z_list[:,i],(d_total-d_list[:,i]))],
+                [z_list[:,i]]
+            ]
+        else:
+            Jv[:,i] = [[z_list[:,i]],[np.zeros([3,1])]]
+    return np.array([Jv,JvDot])
