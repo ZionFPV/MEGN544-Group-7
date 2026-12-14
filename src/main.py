@@ -48,7 +48,7 @@ def run_simulation():
         ang = np.deg2rad(15.0)*np.sin(2.0*np.pi*t/duration)
         R_B_C[i] = ro.rpy2Rot(0.0,0.0,ang)
     
-    targets = camera_to_base(cameraPoints)
+    targets = camera_to_base(cameraPoints, R_B_C)
     waypoints = np.unwrap([inverse_tip(point) for point in targets[::PLAN_STRIDE]], axis=0)
     trajectory = np.column_stack((ticks[::PLAN_STRIDE], waypoints))
     positions, velocities, accelerations = ro.constAccelInterp(ticks, trajectory, 0.5)
