@@ -280,10 +280,10 @@ class Link:
     offset: float
     com: np.ndarray
     mass: float
-    intertia: float
+    inertia: np.ndarray
     isRotary: int
 
-def createLink(a: float,d: float | np.ndarray,alpha: float,theta: float | np.ndarray,offset: float,centOfMass,mass: float,inertia: float) -> Link:
+def createLink(a: float,d: float | np.ndarray,alpha: float,theta: float | np.ndarray,offset: float,centOfMass,mass: float,inertia: np.ndarray) -> Link:
     if type(d) == np.ndarray and len(np.array(d)) == 0:
         isRotary = 0
     elif type(theta) == np.ndarray and len(np.array(theta)) == 0:
@@ -507,3 +507,295 @@ def velocityJacobian(linkList: list[Link], paramList: np.ndarray, paramRateList:
         else:
             Jv[:,i] = [[z_list[:,i]],[np.zeros([3,1])]]
     return np.array([Jv,JvDot])
+
+'''
+% constAccelInterp: provides pos, vel, and acc at t for interp trajectory
+%
+% [p, v, a] = constAccelInterp(t, trajectory, transPercent)
+% Provides the position p, velocity v, and
+% trajectory, transPercent) acceleration a at time t for a trajectory
+% interpolated using the constant acceleration
+% approach. Each of these are length M vectors.
+%
+% p = position vector of length M
+% v = velocity vector of length M
+% a = acceleration vector of length M
+%
+% t = time of interest, which may not be evenly spaced (s)
+% trajectory = Nx(M+1) array of points for N waypoints and M dimensions,
+% where column 1 is the time for the point, and 2:M+1 are the remaining
+% point values
+% transPercent = percentage of the trajectory time to use for the constant
+% acceleration transition, must be in [0,0.5], will be clamped to that
+% range anyway.
+%
+% Zachary Ruschak
+% 10898456
+% MEGN544
+% 11/09/2026
+'''
+def constAccelInterp(t: np.ndarray, trajectory: np.ndarray, transPercent: float):
+    trajecotry = np.asarray(trajectory,dtype=float)
+    t = np.asarray(t,dtype=float).reshape(-1)
+    [N,M] = trajectory.shape
+    M = M - 1
+    trajTime = trajectory[:,0]
+    points = trajectory[:,1:]
+    K = len(t)
+    
+    p = np.zeros((K,M),dtype=float)
+    v = np.zeros((K,M),dtype=float)
+    a = np.zeros((K,M),dtype=float)
+
+    # Deal with single point case
+    if N == 1:
+        p = np.tile(points[0:1,:],(K,1))
+        return p,v,a
+
+    transPercent = float(min(max(transPercent,0),0.5)); # Force transPercent within bounds
+
+    dt = np.diff(trajTime)
+    segV = np.diff(points,axis=0) / dt[:,None]; # segment velocities
+
+    # Blending
+    h = np.zeros(N,dtype=float)
+    if N > 2:
+        h[1:N-1] = transPercent * np.minimum(dt[:-1],dt[1:])
+
+    # Behave like first/last before/after traj
+    tc = np.clip(t,trajTime[0],trajTime[-1])
+
+    for i in range(K):
+        tk = tc[i]
+
+        # segment between tk and next segment time
+        # s = find(trajTime[0:N-1] <= tk, 1, 'last'); # get index of last time
+        matches = np.flatnonzero(trajTime[:-1] <= tk)
+        s = int(matches[-1]) if len(matches) > 0 else 0
+        s = min(s,N-2); # make sure last time is within index list
+
+        # tk in start or end blend? (s or s+1)
+        j = -1
+        if 1 <= s <= N-2 and h[s] > 0 and tk < trajTime[s] + h[s]:
+            j = s
+        elif 1 <= (s+1) <= N-2 and h[s+1] > 0 and tk > trajTime[s+1] - h[s+1]:
+            j = s+1
+
+        if j == -1:
+            # Linear Portion
+            vk = segV[s,:]
+            v[i,:] = vk
+            p[i,:] = points[s,:] + vk*(tk - trajTime[s])
+        else:
+            # Const accel blend around waypoint j
+            vIn = segV[j-1,:]
+            vOut = segV[j,:]
+            tau = tk - (trajTime[j] - h[j])
+            acc = (vOut - vIn) / (2.0*h[j])
+            a[i,:] = acc
+            v[i,:] = vIn + acc*tau
+            p[i,:] = (points[j,:] - vIn*h[j]) + vIn*tau + 0.5*acc*tau**2
+    return p, v, a
+
+class Boundary_Conditions:
+    base_angular_velocity: np.ndarray
+    base_angular_acceleration: np.ndarray
+    base_linear_acceleration: np.ndarray
+    distal_force: np.ndarray
+    distal_torque: np.ndarray
+
+    def __init__(self,bav = np.zeros((3,1)),baa = np.zeros((3,1)),bla = np.zeros((3,1)),df = np.zeros((3,1)),dt = np.zeros((3,1))):
+        self.base_angular_velocity = bav
+        self.base_angular_acceleration = baa
+        self.base_linear_acceleration = bla
+        self.distal_force = df
+        self.distal_torque = dt
+
+def _cross3(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Cross product for (3, 1) column vectors."""
+    return np.cross(a[:, 0], b[:, 0]).reshape(3, 1)
+
+def newtonEuler(linkList: list[Link], paramList: np.ndarray, paramListDot: np.ndarray, paramListDDot: np.ndarray, boundry_conditions: Boundary_Conditions):
+    '''
+    % NEWTONEULER calculates the joint torques, or forces for prismatic joints,
+    % required to produce the given joint motion using the recursive
+    % Newton-Euler inverse dynamics algorithm.
+    %
+    % [jointTorques] = newtonEuler( linkList, paramList,
+    %                      paramListDot, paramListDDot,  boundry_conditions )
+    %
+    % Outputs:
+    %  jointTorques: (N - static) x 1 joint torques (rotary) / forces (prismatic)
+    %
+    % Inputs:
+    %   linkList: list of links created by createLink
+    %   paramList, paramListDot, paramListDDot: current joint angles/distances,
+    %       velocities and accelerations (N x 1, static links excluded)
+    %   boundry_conditions: struct with base_angular_velocity,
+    %       base_angular_acceleration, base_linear_acceleration (gravity
+    %       included), distal_force and distal_torque (tool frame)
+    %
+    %   Author: Zach Ruschak
+    %   Last Mod: 12/6/2026
+    %
+    '''
+
+    # Number of Joints
+    numJoints = len(linkList)
+
+    # Pre allocate a list of values that need to be stored in memory between
+    # loops
+    @dataclass
+    class tempList:
+        Zlast: np.ndarray # Z i-1, rotation axis for link i in base frame
+        Woi: np.ndarray # Angular velocity of origin i in base frame
+        doi: np.ndarray # Position of Origin i relative to base in base frame
+        Fi: np.ndarray # Inertial Force on link i in base frame
+        Ni: np.ndarray # Inertial Torque on link i in base frame
+        rii: np.ndarray # Displacement from i-1 to com
+        ri1_i: np.ndarray # Displacement from i to com
+
+        def __init__(self, numJoints: int):
+            self.Zlast = np.zeros((3,numJoints))
+            self.Woi = np.zeros((3,numJoints))
+            self.doi = np.zeros((3,numJoints))
+            self.Fi = np.zeros((3,numJoints))
+            self.Ni = np.zeros((3,numJoints))
+            self.rii = np.zeros((3,numJoints))
+            self.ri1_i = np.zeros((3,numJoints))
+
+    templist = tempList(numJoints)
+
+    # Initialize link variables that get propagated forward
+    Toi = np.eye(4); # Transform from 0 to joint i
+    W = np.asarray(boundry_conditions.base_angular_velocity, dtype=float).reshape(3,1) # Angular Velocity in joint frame
+    Wdot = np.asarray(boundry_conditions.base_angular_acceleration, dtype=float).reshape(3,1) # Angular Acceleration in joint frame
+    Vdot = np.asarray(boundry_conditions.base_linear_acceleration, dtype=float).reshape(3,1) # Linear acceleration in joint frame
+
+    W_BC = W.copy # Necessary for Jv and Jvdot
+
+    num_static = 0; # number of static links encountered
+
+    for i in range(0,numJoints): # begin forward iteration from base to tool
+        # NOTE: Use pseudocode from N24_recursive_newton_euler
+        # Calculate link transform from i-1 to i
+        if linkList[i].isRotary == 1:
+            # hint i-num_static is the param index to be on
+            Ti = dhTransform(linkList[i].a,float(linkList[i].d),linkList[i].alpha,
+                             paramList[i-num_static] - linkList[i].offset) # DONT FORGET OFFSET
+        elif linkList[i].isRotary == 0:
+            Ti = dhTransform(linkList[i].a,paramList[i-num_static] - linkList[i].offset,
+                             linkList[i].alpha,float(linkList[i].theta))
+        else:
+            Ti = dhTransform(linkList[i].a,float(linkList[i].d),linkList[i].alpha,float(linkList[i].theta))
+            num_static = num_static+1
+        
+        # extract distance from joint i-1 to joint i
+        di = Ti[0:3,3:4]
+        
+        # Roi
+        Roi = Toi[0:3,0:3]
+        
+        # extract rotation from joint i to joint i-1 (transpose of i-1 to i
+        # rotation)
+        Rt = Ti[0:3,0:3].T
+        
+        # Update joint frame acceleartion, angular Acceleration, and
+        # angular velocity.  In the i-i frame (so z is [0;0;1])
+        Z = np.array([[0],[0],[1]])
+        # NOTE: Use pseudocode from N24_recursive_newton_euler
+        if linkList[i].isRotary == 1:
+            Wdot = Wdot + paramListDDot[i-num_static]*Z + _cross3(W,paramListDot[i-num_static]*Z) # update ang accel in joint frame
+            W = W + paramListDot[i-num_static]*Z # update ang vel
+            
+            Vdot = Vdot + _cross3(Wdot, di) + _cross3(W, _cross3(W, di)) # update accel in joint frame (Acceleration of Link i)
+        elif linkList[i].isRotary == 0:
+            Wdot = Wdot; # update ang accel in joint frame
+            W = W; # updage ang vel
+            
+            Vdot = Vdot + _cross3(Wdot, di) + _cross3(W, _cross3(W, di)) + 2*paramListDot[i-num_static]*_cross3(W,Z) + paramListDDot[i-num_static]*Z # update accel in joint frame
+        else:
+            Wdot = Wdot; # update ang accel in joint frame
+            W = W; # updage ang vel
+            
+            Vdot = Vdot + _cross3(Wdot, di) + _cross3(W, _cross3(W, di)) # update accel in joint frame
+        
+        # rotate from i-1 frame to i frame
+        Wdot = Rt @ Wdot
+        W = Rt @ W
+        #V = Rt*V; % V is never defined or used outside of this line, why?????
+        Vdot = Rt @ Vdot
+        
+        # Calculate the displacement from the i-1 frame to the i'th com in
+        # the i'th frame
+        ri1_i =  Rt @ di + np.reshape(linkList[i].com,(3,1))
+        
+        # Calculate the Acceleration of the Center of Mass of the link in
+        # the ith frame
+        Vcdot = Vdot + _cross3(Wdot, np.reshape(linkList[i].com,(3,1))) + _cross3(W, _cross3(W, np.reshape(linkList[i].com,(3,1))))
+        
+        # Calculate and Save Inertial Force and Torque in the i'th frame
+        F = linkList[i].mass*Vcdot # Newton's Equation
+        N = linkList[i].inertia @ Wdot + _cross3(W, (linkList[i].inertia @ W.reshape(3,1))) # Euler's Equation
+        
+        # Save values specific to calculating Jv and JvDot that we already know
+        templist.Zlast[:,i:i+1]  = Toi[0:3,2:3] # Save Zi-1 for Jv and JvDot
+        Toi = Toi @ Ti; # Update base to link transform
+        templist.doi[:,i:i+1] = Toi[0:3,3:4] # save distance from base to joint i for Jv and JvDot
+        templist.Woi[:,i:i+1] = Toi[0:3,0:3] @ W # Save Wi i base frame for JvDot
+        templist.Fi[:,i:i+1] = Toi[0:3,0:3] @ F # Inertial Force in base frame
+        templist.Ni[:,i:i+1] = Toi[0:3,0:3] @ N # Inertial Torque in base frame
+        templist.ri1_i[:,i:i+1] = Toi[0:3,0:3] @ ri1_i # Displacement from i-1 to com
+        templist.rii[:,i:i+1]   = Toi[0:3,0:3] @ np.reshape(linkList[i].com,(3,1)) # Displacement from i to com
+    # End Forward Iterations
+
+    # Initialize variables for calculating Jv and JvDot
+    # Not sure the point of this line, is never used????
+    doN = templist.doi[:,-1:] # Extract Distance from Base to Tool in base frame
+
+    # Initialize variables for force/torque propagation
+    f = np.asarray(boundry_conditions.distal_force,dtype=float).reshape(3,1) # Initialize force to external force on the tool in the tool frame
+    n = np.asarray(boundry_conditions.distal_torque,dtype=float).reshape(3,1) # Initialize torque to external torque on the tool in the tool frame
+
+    # Rotate f & n to base frame
+    f = Toi[0:3,0:3] @ f
+    n = Toi[0:3,0:3] @ n
+
+    # preallocate joint torque vector
+    jointTorques = np.zeros((numJoints,1)) # preallocate for speed
+
+    for i in range(numJoints-1,-1,-1): # From Last joint to base
+        
+        # displacement from origin i-1 to i in base. Hint: use list(i).doi to help...
+        if( i> 0):
+            d = templist.doi[:,i:i+1] - templist.doi[:,i-1:i]
+        else:
+            d = templist.doi[:,i:i+1]
+        
+        #First Half or torque update based on applied force
+        n = n - _cross3(f, d)
+        
+        # Update Force on joint i in base frame with inertial force from before
+        f = f + templist.Fi[:,i:i+1]
+        
+        # Final Update Torque on joint i in base frame with inertial torque and
+        # constraint force
+        n = n + templist.Ni[:,i:i+1] + _cross3(templist.ri1_i[:,i:i+1], templist.Fi[:,i:i+1])
+        
+        if linkList[i].isRotary == 1: # Rotational Joint
+            # joint i torque is the Z component
+            jointTorques[i-num_static,0] = float((templist.Zlast[:,i:i+1].T @ n)[0,0])
+            
+        elif linkList[i].isRotary == 0: # Prismatic
+            # joint i force is the Z component
+            jointTorques[i-num_static,0] = float((templist.Zlast[:,i:i+1].T @ f)[0,0])
+            
+        else:
+            num_static = num_static-1
+        
+        # Holy typos in given file here at the end, why??? Also above with
+        # "Displacemenbt" and "Angluar," guess it was def human made lol
+
+    # End Backward Iterations
+    return jointTorques
+    # end newtonEuler Function definition
