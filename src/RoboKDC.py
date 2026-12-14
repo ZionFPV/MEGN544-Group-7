@@ -303,7 +303,7 @@ def dhFwdKine(linkList: list[Link], paramList: np.ndarray) -> np.ndarray:
     for link in linkList:
         theta = next(moving) - link.offset if link.isRotary == 1 else link.theta
         distance = next(moving) - link.offset if link.isRotary == 0 else link.d
-        transform = transform @ dhTransform(link.a, distance, link.alpha, theta)
+        transform = transform @ dhTransform(link.a, float(distance), link.alpha, float(theta))
     return transform
 
 def abbInvKine(T_des: np.ndarray, th_last: np.ndarray = np.array([])) -> list:
