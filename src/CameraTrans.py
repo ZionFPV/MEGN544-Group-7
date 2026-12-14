@@ -1,9 +1,11 @@
 import numpy as np
 
-
-def camera_to_base(points):
-    """Base-aligned simulated camera coordinates in meters, with identity rotation."""
-    return np.asarray(points, dtype=float) + np.array([0.0, 0.050, 0.010])
+def camera_to_base(points, R_B_C):
+    offset = np.array([0.0, 0.05, 0.01])
+    targets = np.zeros_like(points)
+    for i in range(len(points)):
+        targets[i] = R_B_C[i] @ points[i] + offset
+    return targets
 
 def get_laser_rotation(T_L_C, dist_vec_cam):
     p_cam_h = np.append(dist_vec_cam, 1.0)

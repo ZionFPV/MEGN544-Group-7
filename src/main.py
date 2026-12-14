@@ -42,6 +42,12 @@ def run_simulation():
     ticks = np.arange(steps + 1)
     time_vect = ticks / HZ
     cameraPoints, _, _ = ro.constAccelInterp(time_vect, observations, 0.25)
+    
+    R_B_C = np.zeros((len(time_vect),3,3))
+    for i,t in enumerate(time_vect):
+        ang = np.deg2rad(15.0)*np.sin(2.0*np.pi*t/duration)
+        R_B_C[i] = ro.rpy2Rot(0.0,0.0,ang)
+    
     targets = camera_to_base(cameraPoints)
     waypoints = np.unwrap([inverse_tip(point) for point in targets[::PLAN_STRIDE]], axis=0)
     trajectory = np.column_stack((ticks[::PLAN_STRIDE], waypoints))
