@@ -95,31 +95,30 @@ class RoboController:
     current_paramDot: np.ndarray
     update_period: float # Update Period (s)
     n_links: int # number of links present
-    tau_out: float # output duty cycle
+    tau_out: np.ndarray
 
     def __init__(self, update_period, n_links):
         self.update_period = update_period
         self.n_links = n_links
 
-        self.Kp, self.Kd = np.zeros((self.n_links,self.n_links))
+        self.Kp = np.zeros((n_links, n_links))
+        self.Kd = np.zeros((n_links, n_links))
         self.target_param = np.zeros((self.n_links,1))
         self.target_paramDot = np.zeros((self.n_links,1))
         self.current_param = np.zeros((self.n_links,1))
         self.current_paramDot = np.zeros((self.n_links,1))
-        self.tau_output = 0.0
+        self.tau_out = np.zeros_like(self.target_param)
 
     def setGain(self,Kp: np.ndarray,Kd: np.ndarray):
         # Set Parameter PID Gains
         self.Kp = Kp
         self.Kd = Kd
 
-    def _clamp(self, val, low, high):
-        return np.float64(np.maximum(low,np.minimum(high,val)))
-
     def stepPID(self, out_low=-100.0, out_high=100.0):
-        p = self.Kp * (self.target_param-self.current_param)
-        d = self.Kp * (self.target_paramDot-self.current_paramDot)
-        self.tau_out = self._clamp(p + + d, out_low, out_high)
+        """Return joint-space PD feedback in the units defined by the gains."""
+        position = self.Kp @ (self.target_param - self.current_param)
+        velocity = self.Kd @ (self.target_paramDot - self.current_paramDot)
+        self.tau_out = np.clip(position + velocity, out_low, out_high)
         return self.tau_out
 
     def updateParams(self,q_des: np.ndarray,qdot_des: np.ndarray,q: np.ndarray,qdot: np.ndarray):

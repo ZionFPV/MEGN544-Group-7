@@ -1,6 +1,9 @@
 import numpy as np
-import RoboKDC as ro
-import cv2
+
+
+def camera_to_base(points):
+    """Base-aligned simulated camera coordinates in meters, with identity rotation."""
+    return np.asarray(points, dtype=float) + np.array([0.0, 0.050, 0.010])
 
 def get_laser_rotation(T_C_L, dist_vec_cam):
     p_cam_h = np.append(dist_vec_cam, 1.0)
@@ -37,6 +40,7 @@ def get_target_vec_cam(R, distance):
     return d_cam
 
 def pixel_to_vector(pixel, distance, IntrinsMat):
+    import cv2
     point = np.array([pixel], dtype=float)
     x,y = cv2.undistortPoints(point,IntrinsMat,distCoeffs=None)[0,0]
     

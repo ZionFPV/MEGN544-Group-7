@@ -294,36 +294,17 @@ def createLink(a: float,d: float | np.ndarray,alpha: float,theta: float | np.nda
     return L
 
 def dhFwdKine(linkList: list[Link], paramList: np.ndarray) -> np.ndarray:
-    N = len(linkList)
-    T = np.eye(4); d_list = np.zeros([3,N]); 
-    w_list = np.zeros([3,N+1]); z_list = np.zeros([3,N])
-    ddot_list = np.zeros([3,N])
-    w_total = [[0],[0],[0]]
-    v_total = [[0],[0],[0]]
-    for i in range(1,N):
-        myLink = linkList[i]
-        d_list[:,i]= T[1:3,4]
-        z_list[:,i] = T[1:3,3]
-        if myLink.isRotary == 1:
-            myLink.theta = paramList[i]-myLink.offset
-        elif myLink.isRotary == 0:
-            myLink.d = paramList[i]-myLink.offset
-        if i == 1:
-            q_dot = 0
-        else:
-            q_dot = paramList[i] - paramList[i-1]
-        if myLink.isRotary == 1:
-            w_total = w_total + q_dot*z_list[:,i]
-        else:
-            w_total = w_total
-        w_list[:,i] = w_total
-        myT = dhTransform(myLink.a,float(myLink.d),myLink.alpha,float(myLink.theta))
-        v_total = v_total + np.cross(w_total,(myT[1:3,1:3]*myT[1:3,4]))
-        if myLink.isRotary == 0:
-            v_total = v_total + q_dot*z_list[:,i]
-        ddot_list[:,i] = v_total
-        T = T*myT
-    return T
+    """Compose standard DH transforms without modifying the links."""
+    params = np.asarray(paramList, dtype=float).reshape(-1)
+    if params.size != sum(link.isRotary != -1 for link in linkList):
+        raise ValueError("Expected one parameter per moving joint")
+    transform = np.eye(4)
+    moving = iter(params)
+    for link in linkList:
+        theta = next(moving) - link.offset if link.isRotary == 1 else link.theta
+        distance = next(moving) - link.offset if link.isRotary == 0 else link.d
+        transform = transform @ dhTransform(link.a, distance, link.alpha, theta)
+    return transform
 
 def abbInvKine(T_des: np.ndarray, th_last: np.ndarray = np.array([])) -> list:
     # Do inverse kinematics
@@ -535,7 +516,11 @@ def velocityJacobian(linkList: list[Link], paramList: np.ndarray, paramRateList:
 % 11/09/2026
 '''
 def constAccelInterp(t: np.ndarray, trajectory: np.ndarray, transPercent: float):
-    trajecotry = np.asarray(trajectory,dtype=float)
+    trajectory = np.asarray(trajectory, dtype=float)
+    if trajectory.ndim != 2 or len(trajectory) == 0 or trajectory.shape[1] < 2:
+        raise ValueError("Expected timestamps and at least one coordinate")
+    if not np.isfinite(trajectory).all() or np.any(np.diff(trajectory[:, 0]) <= 0):
+        raise ValueError("Waypoints must be finite with strictly increasing timestamps")
     t = np.asarray(t,dtype=float).reshape(-1)
     [N,M] = trajectory.shape
     M = M - 1
@@ -578,7 +563,7 @@ def constAccelInterp(t: np.ndarray, trajectory: np.ndarray, transPercent: float)
         j = -1
         if 1 <= s <= N-2 and h[s] > 0 and tk < trajTime[s] + h[s]:
             j = s
-        elif 1 <= (s+1) <= N-2 and h[s+1] > 0 and tk > trajTime[s+1] - h[s+1]:
+        elif 1 <= (s+1) <= N-2 and h[s+1] > 0 and tk >= trajTime[s+1] - h[s+1]:
             j = s+1
 
         if j == -1:
