@@ -5,9 +5,9 @@ def camera_to_base(points):
     """Base-aligned simulated camera coordinates in meters, with identity rotation."""
     return np.asarray(points, dtype=float) + np.array([0.0, 0.050, 0.010])
 
-def get_laser_rotation(T_C_L, dist_vec_cam):
+def get_laser_rotation(T_L_C, dist_vec_cam):
     p_cam_h = np.append(dist_vec_cam, 1.0)
-    p_laser = (T_C_L @ p_cam_h)[:3]
+    p_laser = (T_L_C @ p_cam_h)[:3]
     u = p_laser/np.linalg.norm(p_laser)
     
     z_axis = np.array([0.0,0.0,1.0])
@@ -47,16 +47,4 @@ def pixel_to_vector(pixel, distance, IntrinsMat):
     u = np.array([x,y,1.0])
     u = u/np.linalg.norm(u)
     
-    z = np.array([0.0,0.0,1.0])
-    k = np.cross(z,u)
-    c = np.dot(z,u)
-    
-    kx, ky, kz = k
-    K = np.array([
-        [0.0,-kz,ky],
-        [kz,0.0,-kx],
-        [-ky,kx,0.0],
-    ])
-    R = np.eye(3)+K+(K@K)/(1.0+c)
-    
-    return distance*u, R
+    return distance*u
